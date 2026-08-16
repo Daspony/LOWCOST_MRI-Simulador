@@ -1,0 +1,12 @@
+# Datasets generados (grandes, se regeneran con scripts/generar_dataset.jl)
+data/datasets/*.h5
+
+# Julia
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+deps/deps.jl
+
+# IDE
+.vscode/
+.idea/

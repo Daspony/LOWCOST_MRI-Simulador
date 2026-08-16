@@ -1,49 +1,48 @@
-using NPZ
-using Printf
-using Distributions
-using GPUArrays: @allowscalar
+using CUDA
 include("kernel.jl")
-include("utils/gru.jl")
-include("utils/bench.jl")
 
-const BATCH_M =  64
+"""
+    B0(R, P, M; threads=256) -> Matrix{Float32}
 
-function B0(viz::Bool, threads = 256)
-    gx = -60:1:60; gy = gx; gz = gx 
-    R_cpu = transpose(hcat([[x, y, z] for x in gx, y in gy, z in gz]...) )
+Función: calcula el campo dipolar en los puntos `R` dadas las posiciones
+`P` y momentos `M` de los imanes.
 
-    data = npzread("data/B0.npz")
-    M1_cpu = hcat(data["array1"], data["array3"])
-    M2_cpu = hcat(data["array2"] .* 2.035, data["array4"] .* 8.48)
+Convención de dimensiones: `n` = puntos de evaluación (sensores o grilla, según
+quién llame), `m` = dipolos/imanes (2320 en la geometría nominal: 1936 + 384 en
+dos arreglos concéntricos).
 
-    n = size(R_cpu, 1)
-    m = size(M2_cpu, 2)
+Parámetros
+----------
+- `R` :: Matrix{Float32}, shape `[n, 3]`, posiciones de los `n` puntos de
+  evaluación, en **mm** (xyz).
+- `P` :: Matrix{Float32}, shape `[3, m]`, posiciones de los `m` imanes, en **mm**.
+- `M` :: Matrix{Float32}, shape `[3, m]`, momento dipolar de cada uno de los `m`
+  imanes, en **A·m²**.
+- `threads` :: hilos CUDA por bloque (default = 256).
 
-    B_cpu = zeros(Float32, n, 3)
+Retorna `B::Matrix{Float32}` shape `[n, 3]` en **Tesla**.
 
-    R = CuArray(R_cpu .* 0.001)
-    M = CuArray(M2_cpu) 
-    P = CuArray(M1_cpu .* 0.001)
-    B = CuArray(B_cpu)
+"""
+function B0(R::AbstractMatrix, P::AbstractMatrix, M::AbstractMatrix;
+        threads::Int = 256)
+
+    n = size(R, 1)
+    m = size(P, 2)
+
+    R_gpu = CuArray(Float32.(R) .* 0.001f0)
+    P_gpu = CuArray(Float32.(P) .* 0.001f0)
+    M_gpu = CuArray(Float32.(M))
+    B_gpu = CUDA.zeros(Float32, n, 3)
 
     blocks = cld(n, threads)
-    shmem = 6 * BATCH_M * sizeof(Float32) 
+    @cuda threads=threads blocks=blocks _Bnu!(R_gpu, P_gpu, M_gpu, B_gpu, n, m)
 
-    if viz
-        @cuda threads=threads blocks=blocks _Bnu!(R, P, M, B, n, m)
-        println(true)
-        B_res = Array(B')
+    B_cpu = Array(B_gpu)
 
-        XX = [xi for xi in gx, yi in gy, zi in gz]
-        mask = trues(size(XX))
-        By = zeros(size(XX))
-        @allowscalar begin
-            By[mask] = B_res[2,:]# mT, el menos es unicamente para invertir los colores del heatmap
-            fig = Figure(size=(600,600))
-            saxi = Slicer3D(fig,By,zoom=3)  
-            display(fig)
-        end
-    else
-        @cuda threads=threads blocks=blocks _Bnu!(R, P, M, B, n, m)
-    end
+    CUDA.unsafe_free!(R_gpu)
+    CUDA.unsafe_free!(P_gpu)
+    CUDA.unsafe_free!(M_gpu)
+    CUDA.unsafe_free!(B_gpu)
+
+    return B_cpu
 end

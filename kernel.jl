@@ -3,6 +3,15 @@ using LinearAlgebra
 
 const scale = 1.0f-7 # μ0 / 4π
 
+# Guard: los puntos donde explota el cálculo no deben
+# contaminar el dataset. Acota |B| preservando la dirección. 60 mT.
+const B_MAX_T = 0.06f0
+
+# Guard: descarta la contribución de imanes a menos de 1 cm del punto de
+# evaluación. El shimming no requiere información del campo a esa distancia de
+# los imanes. r² viene en m², de modo que 1 cm = 0.01 m corresponde a 1e-4.
+const R2_MIN = 1.0f-4
+
 function _Bnu!(R, P, M, B, N, m)
     
     idx = (blockIdx().x - 1) * blockDim().x + threadIdx().x    
@@ -48,7 +57,7 @@ function _Bnu!(R, P, M, B, N, m)
             r2_4 = dx4*dx4 + dy4*dy4 + dz4*dz4
 
             # --- Math Block 1 ---
-            if r2_1 > 1.0f-18
+            if r2_1 > R2_MIN
                 inv_r_1 = CUDA.rsqrt(r2_1)
                 inv_r2_1 = inv_r_1 * inv_r_1
                 inv_r3_1 = inv_r2_1 * inv_r_1
@@ -60,7 +69,7 @@ function _Bnu!(R, P, M, B, N, m)
             end
 
             # --- Math Block 2 ---
-            if r2_2 > 1.0f-18
+            if r2_2 > R2_MIN
                 inv_r_2 = CUDA.rsqrt(r2_2)
                 inv_r2_2 = inv_r_2 * inv_r_2
                 inv_r3_2 = inv_r2_2 * inv_r_2
@@ -72,7 +81,7 @@ function _Bnu!(R, P, M, B, N, m)
             end
 
             # --- Math Block 3 ---
-            if r2_3 > 1.0f-18
+            if r2_3 > R2_MIN
                 inv_r_3 = CUDA.rsqrt(r2_3)
                 inv_r2_3 = inv_r_3 * inv_r_3
                 inv_r3_3 = inv_r2_3 * inv_r_3
@@ -84,7 +93,7 @@ function _Bnu!(R, P, M, B, N, m)
             end
 
             # --- Math Block 4 ---
-            if r2_4 > 1.0f-18
+            if r2_4 > R2_MIN
                 inv_r_4 = CUDA.rsqrt(r2_4)
                 inv_r2_4 = inv_r_4 * inv_r_4
                 inv_r3_4 = inv_r2_4 * inv_r_4
@@ -106,7 +115,7 @@ function _Bnu!(R, P, M, B, N, m)
             dx, dy, dz = Rx - px, Ry - py, Rz - pz
             r2 = dx*dx + dy*dy + dz*dz
 
-            if r2 > 1.0f-18
+            if r2 > R2_MIN
                 inv_r = CUDA.rsqrt(r2)
                 inv_r2 = inv_r * inv_r
                 inv_r3 = inv_r2 * inv_r
@@ -120,13 +129,24 @@ function _Bnu!(R, P, M, B, N, m)
         end
     end
         
-    # Write final result to Global Memory
+    # Write final result to Global Memory (Tesla)
     if idx <= N
-        @inbounds B[idx, 1], B[idx, 2], B[idx, 3] = Bx * scale * 1000, By * scale * 1000, Bz * scale * 1000 # mT
+        Bx *= scale; By *= scale; Bz *= scale
+
+        mag2 = Bx*Bx + By*By + Bz*Bz
+        if mag2 > B_MAX_T * B_MAX_T
+            s = B_MAX_T / sqrt(mag2)
+            Bx *= s; By *= s; Bz *= s
+        end
+
+        @inbounds B[idx, 1], B[idx, 2], B[idx, 3] = Bx, By, Bz
     end
     return
 end
 
+
+# Dipolos por batch que kernel_fused_B! carga en shared memory.
+const BATCH_M = 64
 
 function kernel_fused_B!(R, P, M, B, n, m)
     i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
